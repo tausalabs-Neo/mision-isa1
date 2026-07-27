@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Misión ISA-1 · Vista 3D</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🚀</text></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<script src="./image-slot.js"></script>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.184.0/build/three.module.js"}}</script>
+<script type="module">
+import * as THREE from 'three';
+
+const WORLD = {
+  rocks: [
+    { id: 'foto', cx: 4, cy: 6.5, color: 0xc8582b, label: 'Roca Bermeja' },
+    { id: 'analiza', cx: 12.5, cy: 3, color: 0xd9b23a, label: 'Roca Azufre' },
+    { id: 'muestra', cx: 8, cy: 1.5, color: 0x3a2a24, label: 'Roca Ferrosa' },
+  ],
+  craters: [{ cx: 6, cy: 5 }, { cx: 10.5, cy: 6.5 }, { cx: 3, cy: 2.5 }, { cx: 13, cy: 8 }, { cx: 9, cy: 4 }],
+  deco: [
+    { cx: 1.5, cy: 3.5, color: 0x6a4a34 }, { cx: 2.8, cy: 7.8, color: 0x555049 }, { cx: 5, cy: 3, color: 0x7a5a42 },
+    { cx: 6.8, cy: 8.2, color: 0x4a3a30 }, { cx: 9.5, cy: 7, color: 0x6a4a34 }, { cx: 11, cy: 5, color: 0x8a6a52 },
+    { cx: 13.8, cy: 4.5, color: 0x555049 }, { cx: 14.2, cy: 2, color: 0x7a5a42 }, { cx: 2, cy: 5.8, color: 0x4a3a30 },
+    { cx: 7.5, cy: 5.5, color: 0x8a6a52 }, { cx: 10, cy: 1.2, color: 0x6a4a34 }, { cx: 4.5, cy: 8.6, color: 0x555049 },
+    { cx: 12, cy: 8.5, color: 0x7a5a42 }, { cx: 1, cy: 1.5, color: 0x8a6a52 },
+  ],
+  bounds: { minX: 0.6, maxX: 15.4, minY: 0.6, maxY: 9.4 },
+  start: { x: 2, y: 8.7 },
+  craterR: 0.6, rockR: 0.42, interactR: 1.25,
+};
+window.WORLD = WORLD;
+window.MATERIALS = {
+  foto: 'Óxido de hierro (hematita) — basalto rojizo típico de Marte',
+  analiza: 'Depósitos de azufre y sulfatos hidratados',
+  muestra: 'Alto contenido de hierro y níquel — posible meteorito',
+};
+function bumpH(x, z) { return Math.sin(x * 0.5) * 0.05 + Math.cos(z * 0.5) * 0.05; }
+function collideBlocked(x, y) {
+  for (const c of WORLD.craters) if (Math.hypot(x - c.cx, y - c.cy) < WORLD.craterR + 0.25) return true;
+  for (const r of WORLD.rocks) if (Math.hypot(x - r.cx, y - r.cy) < WORLD.rockR + 0.22) return true;
+  for (const d of WORLD.deco) if (Math.hypot(x - d.cx, y - d.cy) < 0.35) return true;
+  return false;
+}
+function nearestRock(x, y) {
+  let best = null, bestD = WORLD.interactR;
+  for (const r of WORLD.rocks) { const d = Math.hypot(x - r.cx, y - r.cy); if (d < bestD) { bestD = d; best = r.id; } }
+  return best;
+}
+function dispatchThrottled(el, fn) { const now = performance.now(); if (!el._lastDispatch || now - el._lastDispatch > 140) { el._lastDispatch = now; fn(); } }
+
+class MarsRover3D extends HTMLElement {
+  connectedCallback() {
+    const root = this.attachShadow({ mode: 'open' });
+    root.innerHTML = `
+      <style>
+        :host{display:block;width:100%;height:100%;}
+        .wrap{position:relative;width:100%;height:100%;overflow:hidden;background:linear-gradient(180deg,#3a1c12,#c9793f 70%,#d99a5b);}
+        canvas{display:block;width:100%;height:100%;touch-action:none;}
+        .hint{position:absolute;left:50%;bottom:10px;transform:translateX(-50%);font:11px 'Space Mono',monospace;color:#f5e6da;
+          background:rgba(0,0,0,.4);padding:5px 12px;border-radius:999px;letter-spacing:.5px;transition:opacity .4s;pointer-events:none;}
+      </style>
+      <div class="wrap"><div class="hint">🖱️ Arrastra para mirar · WASD para moverte</div></div>`;
+    const wrap = root.querySelector('.wrap');
+    const hint = root.querySelector('.hint');
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
+    wrap.insertBefore(renderer.domElement, hint);
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0xb5673a, 10, 46);
+    const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 90);
+    camera.rotation.order = 'YXZ';
+    scene.add(new THREE.HemisphereLight(0xffb37a, 0x6a3a20, 1.1));
+    const sun = new THREE.DirectionalLight(0xffdcae, 1.4);
+    sun.position.set(-6, 8, 4);
+    scene.add(sun);
+
+    const groundGeo = new THREE.PlaneGeometry(90, 90, 50, 50);
+    const posAttr = groundGeo.attributes.position;
+    for (let i = 0; i < posAttr.count; i++) { const x = posAttr.getX(i), y = posAttr.getY(i); posAttr.setZ(i, bumpH(x, y)); }
+    groundGeo.computeVertexNormals();
+    groundGeo.rotateX(-Math.PI / 2);
+    scene.add(new THREE.Mesh(groundGeo, new THREE.MeshStandardMaterial({ color: 0xb5673a, roughness: 1 })));
+
+    const toThree = (cx, cy) => [cx - 8, cy - 5];
+    this.rockMeshes = {};
+    for (const r of WORLD.rocks) {
+      const [x, z] = toThree(r.cx, r.cy);
+      const y = bumpH(x, z);
+      const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.42, 0), new THREE.MeshStandardMaterial({ color: r.color, roughness: 0.9 }));
+      m.position.set(x, y + 0.3, z); m.rotation.set(Math.random(), Math.random(), Math.random());
+      scene.add(m); this.rockMeshes[r.id] = m;
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.7, 0.035, 8, 32), new THREE.MeshStandardMaterial({ color: r.color, emissive: r.color, emissiveIntensity: 0.6, roughness: 0.4 }));
+      ring.rotation.x = Math.PI / 2; ring.position.set(x, y + 0.02, z);
+      scene.add(ring);
+      const beacon = new THREE.PointLight(r.color, 1.2, 3.5);
+      beacon.position.set(x, y + 1.1, z);
+      scene.add(beacon);
+    }
+    for (const c of WORLD.craters) {
+      const [x, z] = toThree(c.cx, c.cy);
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(WORLD.craterR, WORLD.craterR + 0.05, 0.06, 20), new THREE.MeshStandardMaterial({ color: 0x1f120e, roughness: 1 }));
+      m.position.set(x, bumpH(x, z) - 0.01, z);
+      scene.add(m);
+    }
+    for (const d of WORLD.deco) {
+      const [x, z] = toThree(d.cx, d.cy);
+      const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.18 + Math.random() * 0.14, 0), new THREE.MeshStandardMaterial({ color: d.color, roughness: 1 }));
+      m.position.set(x, bumpH(x, z) + 0.15, z); m.rotation.set(Math.random(), Math.random(), Math.random());
+      scene.add(m);
+    }
+    for (let i = 0; i < 7; i++) {
+      const ang = (i / 7) * Math.PI * 2;
+      const m = new THREE.Mesh(new THREE.SphereGeometry(5, 10, 8), new THREE.MeshStandardMaterial({ color: 0x8a4a30, roughness: 1 }));
+      m.position.set(Math.cos(ang) * 32, -4, Math.sin(ang) * 32); m.scale.y = 0.35;
+      scene.add(m);
+    }
+
+    const [sx, sz] = toThree(WORLD.start.x, WORLD.start.y);
+    camera.position.set(sx, bumpH(sx, sz) + 1.3, sz);
+    // Guardado en la instancia (no como variable local) para que applyCommand()
+    // -llamado desde fuera de connectedCallback- pueda mantenerlo sincronizado
+    // cuando gira la cámara por comando; si no, el próximo arrastre del mouse
+    // o flecha de dirección lo pisaría con el valor viejo.
+    this._look = { yaw: 0, pitch: 0 };
+    const look = this._look;
+    let dragging = false, lastPX = 0, lastPY = 0;
+    renderer.domElement.addEventListener('pointerdown', (e) => { dragging = true; lastPX = e.clientX; lastPY = e.clientY; renderer.domElement.setPointerCapture(e.pointerId); });
+    renderer.domElement.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - lastPX, dy = e.clientY - lastPY;
+      lastPX = e.clientX; lastPY = e.clientY;
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) hint.style.opacity = '0';
+      look.yaw -= dx * 0.0055; look.pitch -= dy * 0.0045;
+      look.pitch = Math.max(-1.2, Math.min(1.2, look.pitch));
+      camera.rotation.set(look.pitch, look.yaw, 0);
+    });
+    const endDrag = () => { dragging = false; };
+    renderer.domElement.addEventListener('pointerup', endDrag);
+    renderer.domElement.addEventListener('pointerleave', endDrag);
+
+    const keys = new Set();
+    this._down = (e) => keys.add(e.code);
+    this._up = (e) => keys.delete(e.code);
+    window.addEventListener('keydown', this._down);
+    window.addEventListener('keyup', this._up);
+
+    const ro = new ResizeObserver(() => {
+      const w = this.clientWidth || 400, h = this.clientHeight || 300;
+      renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+    });
+    ro.observe(this); this._ro = ro;
+
+    const tryMoveAxis = (axis, delta) => {
+      const p = camera.position.clone(); p[axis] += delta;
+      const wx = p.x + 8, wz = p.z + 5;
+      if (wx < WORLD.bounds.minX || wx > WORLD.bounds.maxX || wz < WORLD.bounds.minY || wz > WORLD.bounds.maxY) return;
+      if (collideBlocked(wx, wz)) return;
+      camera.position.copy(p);
+    };
+
+    let last = performance.now();
+    const speed = 3.2;
+    this._virtual = { x: 0, z: 0 };
+    const tick = (t) => {
+      const dt = Math.min(0.05, (t - last) / 1000); last = t;
+      const dir = new THREE.Vector3(); camera.getWorldDirection(dir); dir.y = 0; dir.normalize();
+      const right = new THREE.Vector3().crossVectors(dir, camera.up).normalize();
+      let mx = 0, mz = 0;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) { mx += dir.x; mz += dir.z; }
+      if (keys.has('KeyS') || keys.has('ArrowDown')) { mx -= dir.x; mz -= dir.z; }
+      if (keys.has('KeyD')) { mx += right.x; mz += right.z; }
+      if (keys.has('KeyA')) { mx -= right.x; mz -= right.z; }
+      if (this._virtual.z) { mx += dir.x * this._virtual.z; mz += dir.z * this._virtual.z; }
+      if (this._virtual.x) { mx += right.x * this._virtual.x; mz += right.z * this._virtual.x; }
+      if (keys.has('ArrowLeft')) { look.yaw += 1.6 * dt; camera.rotation.set(look.pitch, look.yaw, 0); }
+      if (keys.has('ArrowRight')) { look.yaw -= 1.6 * dt; camera.rotation.set(look.pitch, look.yaw, 0); }
+      const len = Math.hypot(mx, mz);
+      if (len > 0.001) { mx = mx / len * speed * dt * Math.min(1, len); mz = mz / len * speed * dt * Math.min(1, len); tryMoveAxis('x', mx); tryMoveAxis('z', mz); }
+      camera.position.y = bumpH(camera.position.x, camera.position.z) + 1.3;
+      for (const id in this.rockMeshes) this.rockMeshes[id].rotation.y += dt * 0.15;
+      renderer.render(scene, camera);
+      dispatchThrottled(this, () => {
+        const wx = camera.position.x + 8, wz = camera.position.z + 5;
+        this.dispatchEvent(new CustomEvent('state', { detail: { x: wx, y: wz, nearRockId: nearestRock(wx, wz) } }));
+      });
+      this._raf = requestAnimationFrame(tick);
+    };
+    this._raf = requestAnimationFrame(tick);
+    this._camera = camera; this._renderer = renderer;
+    const w = this.clientWidth || 400, h = this.clientHeight || 300;
+    renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+  }
+  disconnectedCallback() {
+    cancelAnimationFrame(this._raf);
+    window.removeEventListener('keydown', this._down);
+    window.removeEventListener('keyup', this._up);
+    if (this._ro) this._ro.disconnect();
+    if (this._renderer) this._renderer.dispose();
+  }
+  setVirtualMove(x, z) { if (this._virtual) { this._virtual.x = x; this._virtual.z = z; } }
+  applyCommand(cmd) {
+    if (!this._camera) return;
+    const cam = this._camera;
+    if (cmd === 'izquierda' || cmd === 'derecha') {
+      cam.rotation.y += cmd === 'izquierda' ? Math.PI / 2 : -Math.PI / 2;
+      // Mantiene this._look.yaw sincronizado: si no, el próximo arrastre del
+      // mouse o flecha de dirección lo pisaría con el valor viejo y deshace el giro.
+      if (this._look) this._look.yaw = cam.rotation.y;
+    }
+    else if (cmd === 'avanza' || cmd === 'retrocede') {
+      const forward = new THREE.Vector3(0, 0, cmd === 'avanza' ? -1.6 : 1.6).applyQuaternion(cam.quaternion);
+      const nx = cam.position.x + forward.x, nz = cam.position.z + forward.z;
+      const wx = nx + 8, wz = nz + 5;
+      if (!collideBlocked(wx, wz) && wx > WORLD.bounds.minX && wx < WORLD.bounds.maxX && wz > WORLD.bounds.minY && wz < WORLD.bounds.maxY) {
+        cam.position.x = nx; cam.position.z = nz;
+      }
+    }
+    const wx = cam.position.x + 8, wz = cam.position.z + 5;
+    this.dispatchEvent(new CustomEvent('state', { detail: { x: wx, y: wz, nearRockId: nearestRock(wx, wz) } }));
+  }
+}
+customElements.define('mars-rover-3d', MarsRover3D);
+window.dispatchEvent(new Event('rover3d-ready'));
+</script>
+<style>
+  *{box-sizing:border-box;}
+  body{margin:0;background:oklch(0.16 0.03 35);font-family:'Barlow',sans-serif;color:oklch(0.95 0.02 70);}
+  a{color:oklch(0.75 0.13 220);text-decoration:none;}
+  a:hover{color:oklch(0.82 0.13 220);}
+  .hidden{display:none !important;}
+  .mission-row button:hover{filter:brightness(1.08);}
+  .dbtn:hover{background:oklch(0.3 0.04 35) !important;}
+
+  .game-main{display:grid;grid-template-columns:300px minmax(380px,1fr) 260px;gap:12px;padding:14px;max-width:1500px;margin:0 auto;align-items:start;}
+  .panel-control{order:1;}
+  .panel-viewport{order:2;}
+  .panel-missions{order:3;}
+  .viewport-box{height:600px;}
+  .mobile-only{display:none;}
+  @media (max-width:900px){
+    .game-main{grid-template-columns:1fr;}
+    .panel-control{order:2;}
+    .panel-viewport{order:1;}
+    .viewport-box{height:360px;}
+    .mobile-only{display:block;}
+  }
+</style>
+</head>
+<body>
+
+<div style="font-family:'Barlow',sans-serif;color:oklch(0.95 0.02 70);background:linear-gradient(135deg, oklch(0.42 0.09 40) 0%, oklch(0.62 0.08 48) 45%, oklch(0.8 0.05 58) 100%);min-height:100vh;">
+
+  <header style="position:relative;padding:20px 24px 16px;text-align:center;border-bottom:1px solid oklch(0.32 0.03 35);background:linear-gradient(180deg,oklch(0.72 0.19 45 / .08),transparent);">
+    <a href="Landing.html" style="position:absolute;left:24px;top:22px;font-family:'Space Mono',monospace;font-size:12px;color:oklch(0.72 0.03 60);">← Volver a inicio</a>
+    <h1 style="font-family:'Barlow Condensed',sans-serif;font-weight:800;font-size:30px;letter-spacing:.5px;margin:0;">🚀 MISIÓN ISA-1 <span style="display:block;font-family:'Barlow Condensed',sans-serif;font-weight:600;font-size:16px;color:oklch(0.72 0.19 45);margin-top:2px;">EXPLORADOR DE MARTE — VISTA EN PRIMERA PERSONA</span></h1>
+    <p style="margin:8px 0 0;color:oklch(0.72 0.03 60);font-size:14px;">Feria de Ciencias · Exploración Espacial — recorre Marte en 3D y cumple la misión</p>
+  </header>
+
+  <main class="game-main">
+
+    <!-- CONTROL PANEL -->
+    <section class="panel-control" style="background:oklch(0.22 0.035 35);border:1px solid oklch(0.32 0.03 35);border-radius:16px;padding:18px 20px 22px;box-shadow:0 4px 14px oklch(0 0 0 / .35);">
+      <h2 style="font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:18px;margin:0 0 14px;color:oklch(0.72 0.19 45);border-bottom:1px dashed oklch(0.32 0.03 35);padding-bottom:8px;">🕹️ Centro de control</h2>
+
+      <form id="textCommandForm" style="display:flex;flex-direction:column;gap:8px;">
+        <input id="textCommandInput" type="text" placeholder="…o escribe un comando aquí" autocomplete="off" style="width:100%;padding:12px 12px;border-radius:8px;border:2px solid oklch(0.72 0.19 45 / .5);background:oklch(0.16 0.03 35);color:#fff;font-size:14px;">
+        <button type="submit" style="width:100%;padding:12px 14px;border-radius:8px;border:none;background:linear-gradient(135deg,oklch(0.75 0.13 220),oklch(0.5 0.13 230));color:#fff;cursor:pointer;font-size:15px;font-weight:700;">📨 Enviar comando</button>
+      </form>
+
+      <div id="logBox" style="margin-top:14px;max-height:110px;overflow-y:auto;font-size:12px;color:oklch(0.72 0.03 60);display:flex;flex-direction:column-reverse;gap:3px;"></div>
+
+      <details open style="margin-top:16px;font-size:13px;color:oklch(0.72 0.03 60);">
+        <summary style="cursor:pointer;color:oklch(0.72 0.19 45);margin-bottom:6px;">📋 Comandos disponibles</summary>
+        <ul style="margin:6px 0 0;padding-left:18px;">
+          <li style="margin-bottom:4px;"><b style="color:oklch(0.95 0.02 70);">"Avanza / Retrocede / Izquierda / Derecha"</b> — giro de 90°</li>
+          <li style="margin-bottom:4px;"><b style="color:oklch(0.95 0.02 70);">"Toma foto"</b> — fotografiar</li>
+          <li style="margin-bottom:4px;"><b style="color:oklch(0.95 0.02 70);">"Analiza roca"</b> — láser científico</li>
+          <li style="margin-bottom:4px;"><b style="color:oklch(0.95 0.02 70);">"Recolecta muestra"</b> — perforar</li>
+          <li style="margin-bottom:4px;"><b style="color:oklch(0.95 0.02 70);">"Envía datos"</b> — transmitir a la Tierra</li>
+        </ul>
+        <p style="margin:10px 0 0;">🖱️ Arrastra sobre la vista para mirar alrededor · <b style="color:oklch(0.95 0.02 70);">WASD</b> o flechas para moverte libremente · <b style="color:oklch(0.95 0.02 70);">E</b> para activar el instrumento cuando estés cerca de una roca.</p>
+      </details>
+
+      <div style="margin-top:18px;border-top:1px dashed oklch(0.32 0.03 35);padding-top:14px;">
+        <p style="margin:0 0 10px;font-size:12px;color:oklch(0.72 0.03 60);">🕹️ Movimiento (respaldo manual)</p>
+        <div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+          <button data-move="avanza" class="dbtn" style="width:100%;padding:11px 6px;border-radius:8px;border:1px solid oklch(0.32 0.03 35);background:oklch(0.27 0.04 35);color:oklch(0.95 0.02 70);cursor:pointer;font-size:14px;font-weight:600;">▲ Avanza</button>
+          <div style="display:flex;gap:6px;width:100%;">
+            <button data-move="izquierda" class="dbtn" style="flex:1;padding:11px 6px;border-radius:8px;border:1px solid oklch(0.32 0.03 35);background:oklch(0.27 0.04 35);color:oklch(0.95 0.02 70);cursor:pointer;font-size:14px;font-weight:600;">◀ Izquierda</button>
+            <button data-move="derecha" class="dbtn" style="flex:1;padding:11px 6px;border-radius:8px;border:1px solid oklch(0.32 0.03 35);background:oklch(0.27 0.04 35);color:oklch(0.95 0.02 70);cursor:pointer;font-size:14px;font-weight:600;">▶ Derecha</button>
+          </div>
+          <button data-move="retrocede" class="dbtn" style="width:100%;padding:11px 6px;border-radius:8px;border:1px solid oklch(0.32 0.03 35);background:oklch(0.27 0.04 35);color:oklch(0.95 0.02 70);cursor:pointer;font-size:14px;font-weight:600;">▼ Retrocede</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3D VIEWPORT -->
+    <section class="panel-viewport" style="min-width:0;overflow:hidden;background:oklch(0.22 0.035 35);border:1px solid oklch(0.32 0.03 35);border-radius:16px;padding:14px;box-shadow:0 4px 14px oklch(0 0 0 / .35);">
+      <div class="viewport-box" style="position:relative;width:100%;min-width:0;border-radius:12px;overflow:hidden;border:1px solid oklch(0.32 0.03 35);">
+        <mars-rover-3d id="rover3d" style="position:absolute;inset:0;"></mars-rover-3d>
+        <div style="position:absolute;top:12px;left:12px;background:rgba(20,10,8,.55);backdrop-filter:blur(4px);border-radius:10px;padding:8px 14px;font-family:'Space Mono',monospace;font-size:12px;">🧭 Explorando cráter Jezero</div>
+        <div id="joystickBase" class="mobile-only" style="position:absolute;left:16px;bottom:16px;width:110px;height:110px;border-radius:50%;background:rgba(20,10,8,.45);border:2px solid rgba(255,255,255,.35);touch-action:none;z-index:5;">
+          <div id="joystickKnob" style="position:absolute;left:50%;top:50%;width:46px;height:46px;margin-left:-23px;margin-top:-23px;border-radius:50%;background:oklch(0.72 0.19 45);box-shadow:0 4px 10px rgba(0,0,0,.4);"></div>
+        </div>
+        <button id="scanBtn" type="button" class="mobile-only" style="position:absolute;right:16px;bottom:16px;width:76px;height:76px;border-radius:50%;border:2px solid rgba(255,255,255,.4);background:linear-gradient(135deg,oklch(0.62 0.19 40),oklch(0.42 0.15 30));color:#fff;font-size:26px;z-index:5;cursor:pointer;">🔬</button>
+        <div id="nearBox" class="hidden" style="position:absolute;bottom:20px;left:50%;transform:translateX(-50%);background:oklch(0.18 0.03 35 / .92);border:1px solid oklch(0.72 0.19 45);color:#fff;padding:10px 18px;border-radius:12px;font-size:13px;max-width:420px;text-align:center;">
+          <div style="font-family:'Space Mono',monospace;font-size:10px;letter-spacing:1.5px;color:oklch(0.72 0.19 45);margin-bottom:4px;">🔬 ESCANEO LÁSER — <span id="nearLabel"></span></div>
+          <div id="nearMaterial" style="font-family:'Space Mono',monospace;font-size:12px;color:oklch(0.95 0.02 70);"></div>
+        </div>
+      </div>
+      <p id="galleryCaption" style="margin:10px 0 0;font-size:12px;color:oklch(0.72 0.03 60);text-align:center;">Explora el terreno y acércate a una roca (tecla E o botones) para escanearla.</p>
+      <div id="galleryRow" style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;justify-content:center;"></div>
+    </section>
+
+    <!-- MISSIONS -->
+    <aside class="panel-missions" style="background:oklch(0.22 0.035 35);border:1px solid oklch(0.32 0.03 35);border-radius:16px;padding:18px 20px 22px;box-shadow:0 4px 14px oklch(0 0 0 / .35);">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin:0 0 20px;background:linear-gradient(135deg,oklch(0.62 0.19 40),oklch(0.42 0.15 30));padding:14px 18px;border-radius:10px;">
+        <span style="font-family:'Barlow Condensed',sans-serif;font-weight:600;font-size:16px;">Puntaje</span><strong id="scoreLabel" style="font-size:30px;font-family:'Barlow Condensed',sans-serif;">0</strong>
+      </div>
+
+      <h2 style="font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:18px;margin:0 0 14px;color:oklch(0.72 0.19 45);border-bottom:1px dashed oklch(0.32 0.03 35);padding-bottom:8px;">🎯 Objetivos de la misión</h2>
+      <div id="missionList" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </aside>
+
+  </main>
+
+  <footer style="text-align:center;color:oklch(0.72 0.03 60);font-size:12px;padding:20px 16px 32px;font-family:'Space Mono',monospace;">
+    Proyecto de feria de ciencias — Exploración Espacial · Datos de instrumentos basados en misiones reales de la NASA (Curiosity y Perseverance).
+  </footer>
+
+  <!-- INSTRUCTIONS MODAL -->
+  <div id="introModal" style="position:fixed;inset:0;background:rgba(8,3,2,.8);display:flex;align-items:center;justify-content:center;z-index:60;padding:20px;">
+    <div style="background:oklch(0.2 0.035 35);border:1px solid oklch(0.62 0.19 40);border-radius:18px;padding:34px 36px;max-width:540px;box-shadow:0 20px 60px rgba(0,0,0,.5);">
+      <p style="font-family:'Space Mono',monospace;letter-spacing:2px;font-size:11px;color:oklch(0.75 0.13 220);margin:0 0 8px;">TRANSMISIÓN ENTRANTE</p>
+      <h2 style="font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:28px;margin:0 0 14px;">Bienvenido al centro de control de ISA-1</h2>
+      <p style="font-size:14px;line-height:1.6;color:oklch(0.72 0.03 60);margin:0 0 16px;">Ahora ves el cráter Jezero en primera persona. Arrastra sobre la vista para mirar alrededor y usa WASD o flechas para moverte. Fotografía, analiza y recolecta muestras de tres rocas, luego envía los datos a la Tierra.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;color:oklch(0.95 0.02 70);margin-bottom:18px;">
+        <div style="background:oklch(0.27 0.04 35);border-radius:8px;padding:8px 10px;">🖱️ Arrastra — mirar alrededor</div>
+        <div style="background:oklch(0.27 0.04 35);border-radius:8px;padding:8px 10px;">⌨️ WASD — moverte libremente</div>
+        <div style="background:oklch(0.27 0.04 35);border-radius:8px;padding:8px 10px;">⌨️ Comandos — "toma foto", "analiza roca"…</div>
+        <div style="background:oklch(0.27 0.04 35);border-radius:8px;padding:8px 10px;">📡 "Envía datos" al terminar</div>
+      </div>
+      <button id="closeIntroBtn" type="button" style="width:100%;padding:14px;border:none;border-radius:999px;font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:18px;background:linear-gradient(135deg,oklch(0.62 0.19 40),oklch(0.42 0.15 30));color:#fff;cursor:pointer;">🚀 Iniciar transmisión</button>
+    </div>
+  </div>
+
+  <!-- MISSION PHOTO OVERLAY -->
+  <div id="missionPhotoModal" class="hidden" style="position:fixed;inset:0;background:rgba(8,3,2,.75);display:flex;align-items:center;justify-content:center;z-index:65;padding:20px;">
+    <div style="background:oklch(0.2 0.035 35);border:1px solid oklch(0.75 0.15 155);border-radius:18px;padding:24px 26px;max-width:420px;box-shadow:0 20px 60px rgba(0,0,0,.5);">
+      <p style="font-family:'Space Mono',monospace;letter-spacing:2px;font-size:11px;color:oklch(0.75 0.15 155);margin:0 0 8px;">DATO RECOLECTADO</p>
+      <h2 id="missionPhotoTitle" style="font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:22px;margin:0 0 14px;"></h2>
+      <div style="width:100%;height:220px;border-radius:12px;overflow:hidden;margin-bottom:12px;">
+        <image-slot id="missionPhotoSlot" shape="rect" fit="cover" style="width:100%;height:100%;"></image-slot>
+      </div>
+      <p id="missionPhotoCaption" style="font-size:13px;color:oklch(0.72 0.03 60);margin:0 0 18px;"></p>
+      <button id="closeMissionPhotoBtn" type="button" style="width:100%;padding:12px;border:none;border-radius:999px;font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:15px;background:linear-gradient(135deg,oklch(0.62 0.19 40),oklch(0.42 0.15 30));color:#fff;cursor:pointer;">Continuar exploración</button>
+    </div>
+  </div>
+
+  <!-- VICTORY MODAL -->
+  <div id="victoryModal" class="hidden" style="position:fixed;inset:0;background:rgba(8,3,2,.8);display:flex;align-items:center;justify-content:center;z-index:70;">
+    <div style="background:oklch(0.2 0.035 35);border:1px solid oklch(0.62 0.19 40);border-radius:16px;padding:34px 40px;text-align:center;max-width:380px;">
+      <h2 style="font-family:'Barlow Condensed',sans-serif;font-weight:700;font-size:26px;margin:0 0 10px;">🎉 ¡Misión cumplida!</h2>
+      <p style="font-size:14px;color:oklch(0.72 0.03 60);margin:0 0 8px;">ISA-1 completó todos los objetivos y transmitió los datos a la Tierra.</p>
+      <p style="font-size:14px;margin:0 0 18px;">Puntaje final: <strong id="finalScore" style="color:oklch(0.75 0.15 155);font-size:22px;">0</strong></p>
+      <button id="restartBtn" type="button" style="padding:12px 26px;border:none;border-radius:999px;background:linear-gradient(135deg,oklch(0.62 0.19 40),oklch(0.42 0.15 30));color:#fff;font-weight:700;cursor:pointer;font-family:'Barlow Condensed',sans-serif;font-size:16px;">Reiniciar misión</button>
+    </div>
+  </div>
+
+</div>
+
+<script>
+const ROCK_LABEL = { foto: 'Roca Bermeja', analiza: 'Roca Azufre', muestra: 'Roca Ferrosa' };
+const MATERIALS = {
+  foto: 'Óxido de hierro (hematita) — basalto rojizo',
+  analiza: 'Depósitos de azufre y sulfatos hidratados',
+  muestra: 'Alto contenido de hierro y níquel',
+};
+const MISSION_PHOTO_DEF = {
+  foto: { title: '📷 Fotografía capturada', slotId: 'shot-foto', default: 'images/hero-jezero-delta.jpg', caption: 'Paisaje real del cráter Jezero fotografiado por Mastcam-Z (NASA/JPL-Caltech/ASU/MSSS).' },
+  analiza: { title: '🔬 Análisis completo', slotId: 'shot-analiza', default: 'images/rock-abrasion-laser.jpg', caption: 'Roca real analizada de cerca por los instrumentos de Perseverance (NASA/JPL-Caltech/MSSS).' },
+  muestra: { title: '⛏️ Muestra recolectada', slotId: 'shot-muestra', default: 'images/sample-tube-core.jpg', caption: 'Núcleo de roca real dentro de un tubo de muestra de Perseverance (NASA/JPL-Caltech/ASU/MSSS).' },
+};
+
+const missions = [
+  { id: 'foto', label: 'Fotografiar la Roca Bermeja con la Navcam', done: false, points: 50 },
+  { id: 'analiza', label: 'Analizar la Roca Azufre con el láser (SuperCam)', done: false, points: 50 },
+  { id: 'muestra', label: 'Perforar y recolectar muestra de la Roca Ferrosa', done: false, points: 50 },
+  { id: 'datos', label: 'Enviar todos los datos recolectados a la Tierra', done: false, points: 50, requires: ['foto', 'analiza', 'muestra'] },
+];
+let score = 0;
+let gallery = [];
+let nearRockId = null;
+let actionError = null;
+let actionErrorTimer = null;
+
+// ---------- DOM refs ----------
+const textCommandForm = document.getElementById('textCommandForm');
+const textCommandInput = document.getElementById('textCommandInput');
+const logBoxEl = document.getElementById('logBox');
+const missionListEl = document.getElementById('missionList');
+const scoreLabelEl = document.getElementById('scoreLabel');
+const galleryRowEl = document.getElementById('galleryRow');
+const galleryCaptionEl = document.getElementById('galleryCaption');
+const nearBoxEl = document.getElementById('nearBox');
+const nearLabelEl = document.getElementById('nearLabel');
+const nearMaterialEl = document.getElementById('nearMaterial');
+const rover3dEl = document.getElementById('rover3d');
+const introModal = document.getElementById('introModal');
+const closeIntroBtn = document.getElementById('closeIntroBtn');
+const missionPhotoModal = document.getElementById('missionPhotoModal');
+const missionPhotoTitle = document.getElementById('missionPhotoTitle');
+const missionPhotoCaption = document.getElementById('missionPhotoCaption');
+const missionPhotoSlot = document.getElementById('missionPhotoSlot');
+const closeMissionPhotoBtn = document.getElementById('closeMissionPhotoBtn');
+const victoryModal = document.getElementById('victoryModal');
+const finalScoreEl = document.getElementById('finalScore');
+const restartBtn = document.getElementById('restartBtn');
+
+// ---------- Log ----------
+function addLog(msg, color) {
+  const p = document.createElement('p');
+  p.style.cssText = 'margin:0;padding:3px 0;border-bottom:1px solid oklch(0.32 0.03 35);color:' + color + ';';
+  p.textContent = msg;
+  logBoxEl.prepend(p);
+  while (logBoxEl.children.length > 40) logBoxEl.removeChild(logBoxEl.lastChild);
+}
+function logOk(msg) { addLog(msg, 'oklch(0.75 0.15 155)'); }
+function logWarn(msg) { addLog(msg, 'oklch(0.8 0.13 85)'); }
+function speak(text) {
+  if (!window.speechSynthesis) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'es-ES'; u.rate = 1.05;
+  window.speechSynthesis.speak(u);
+}
+// Voz de ISA-1 grabada con ElevenLabs (voz "Marcela", español colombiano).
+// Si el clip no carga (ej. bloqueado por el navegador), cae de vuelta a la voz robótica del sistema.
+const VOICE_CLIPS = {
+  foto: 'audio/mission_foto.mp3',
+  analiza: 'audio/mission_analiza.mp3',
+  muestra: 'audio/mission_muestra.mp3',
+  datos: 'audio/mission_datos.mp3',
+  retransmit: 'audio/retransmit.mp3',
+  victory: 'audio/victory.mp3',
+  welcome: 'audio/welcome.mp3',
+};
+let currentVoiceAudio = null;
+let voiceToken = 0;
+function playVoice(key, fallbackText) {
+  const myToken = ++voiceToken;
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  if (currentVoiceAudio) { try { currentVoiceAudio.pause(); currentVoiceAudio.currentTime = 0; } catch (err) {} currentVoiceAudio = null; }
+  const src = VOICE_CLIPS[key];
+  if (!src) { if (fallbackText) speak(fallbackText); return; }
+  const audio = new Audio(src);
+  currentVoiceAudio = audio;
+  audio.play().catch(() => {
+    // Si mientras tanto se pidió otra voz más reciente, esta ya quedó obsoleta: no reproducirla.
+    if (myToken !== voiceToken) return;
+    if (fallbackText) speak(fallbackText);
+  });
+}
+function normalize(s) { return s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim(); }
+function matches(cmd, keywords) { return keywords.some(k => cmd.includes(k)); }
+
+// ---------- Comandos ----------
+function handleCommand(raw) {
+  if (!raw) return;
+  const cmd = normalize(raw);
+  addLog('🗣️ "' + raw + '"', 'oklch(0.72 0.03 60)');
+  if (matches(cmd, ['avanza', 'adelante'])) move('avanza');
+  else if (matches(cmd, ['retrocede', 'atras', 'reversa'])) move('retrocede');
+  else if (matches(cmd, ['izquierda'])) move('izquierda');
+  else if (matches(cmd, ['derecha'])) move('derecha');
+  else if (matches(cmd, ['toma foto', 'toma una foto', 'fotografia', 'foto'])) takePhoto();
+  else if (matches(cmd, ['analiza roca', 'analiza la roca', 'analiza', 'laser'])) analyzeRock();
+  else if (matches(cmd, ['recolecta muestra', 'recolectar muestra', 'perfora', 'taladra', 'muestra'])) collectSample();
+  else if (matches(cmd, ['envia datos', 'enviar datos', 'transmite', 'transmitir'])) sendData();
+  else if (matches(cmd, ['ayuda', 'comandos', 'help'])) addLog('📋 Comandos: avanza, retrocede, izquierda, derecha, toma foto, analiza roca, recolecta muestra, envía datos.', 'oklch(0.72 0.03 60)');
+  else logWarn('❓ Comando no reconocido: "' + raw + '". Di "ayuda" para ver la lista.');
+}
+function move(cmd) {
+  if (rover3dEl && rover3dEl.applyCommand) rover3dEl.applyCommand(cmd);
+  logOk('✅ ISA-1 ' + (cmd === 'avanza' ? 'avanza' : cmd === 'retrocede' ? 'retrocede' : 'gira hacia ' + cmd) + '.');
+}
+
+function setActionError(id, msg) {
+  logWarn(msg);
+  actionError = { id, msg };
+  clearTimeout(actionErrorTimer);
+  actionErrorTimer = setTimeout(() => { actionError = null; renderMissions(); }, 2600);
+  renderMissions();
+}
+function tryAction() {
+  if (!nearRockId) { logWarn('🔬 No hay ninguna roca cerca para escanear.'); return; }
+  if (nearRockId === 'foto') takePhoto();
+  else if (nearRockId === 'analiza') analyzeRock();
+  else if (nearRockId === 'muestra') collectSample();
+}
+function addGalleryThumb(label) { gallery.unshift({ label }); renderGallery(); }
+
+function completeMission(id) {
+  const m = missions.find(x => x.id === id);
+  if (!m || m.done) return;
+  m.done = true; score += m.points;
+  logOk('🏆 Misión cumplida: ' + m.label + ' (+' + m.points + ' pts)');
+  playVoice(id, 'Misión cumplida. ' + m.label);
+  if (MISSION_PHOTO_DEF[id]) showMissionPhoto(MISSION_PHOTO_DEF[id]);
+  renderMissions();
+  renderScore();
+  if (missions.every(x => x.done)) showVictory();
+}
+function takePhoto() {
+  if (missions.find(m => m.id === 'foto').done) { setActionError('foto', 'Ya fotografiaste esta roca.'); return; }
+  if (nearRockId !== 'foto') { setActionError('foto', nearRockId ? 'Esa no es la Roca Bermeja.' : 'Acércate a la Roca Bermeja primero.'); return; }
+  addGalleryThumb(ROCK_LABEL.foto);
+  completeMission('foto');
+}
+function analyzeRock() {
+  if (missions.find(m => m.id === 'analiza').done) { setActionError('analiza', 'Ya analizaste esta roca.'); return; }
+  if (nearRockId !== 'analiza') { setActionError('analiza', nearRockId ? 'Esa no es la Roca Azufre.' : 'Acércate a la Roca Azufre primero.'); return; }
+  completeMission('analiza');
+}
+function collectSample() {
+  if (missions.find(m => m.id === 'muestra').done) { setActionError('muestra', 'Ya recolectaste esta muestra.'); return; }
+  if (nearRockId !== 'muestra') { setActionError('muestra', nearRockId ? 'Esa no es la Roca Ferrosa.' : 'Acércate a la Roca Ferrosa primero.'); return; }
+  completeMission('muestra');
+}
+function sendData() {
+  const datosMission = missions.find(m => m.id === 'datos');
+  const ready = datosMission.requires.every(id => missions.find(m => m.id === id).done);
+  if (!ready) { setActionError('datos', 'Completa las otras misiones primero.'); return; }
+  if (datosMission.done) { setActionError('datos', 'Los datos ya fueron enviados.'); return; }
+  logOk('📡 Retransmitiendo a la Tierra… (en la vida real esto tarda unos 20 minutos)');
+  playVoice('retransmit', 'Retransmitiendo datos a la Tierra.');
+  setTimeout(() => completeMission('datos'), 1800);
+}
+
+// ---------- Render ----------
+const ACTION_META = {
+  foto: { label: '📷 Foto', fn: takePhoto },
+  analiza: { label: '🔬 Analizar', fn: analyzeRock },
+  muestra: { label: '⛏️ Muestra', fn: collectSample },
+  datos: { label: '📡 Enviar', fn: sendData },
+};
+function renderMissions() {
+  missionListEl.innerHTML = '';
+  missions.forEach(m => {
+    const locked = m.requires && !m.requires.every(r => missions.find(x => x.id === r)?.done);
+    const am = ACTION_META[m.id];
+    const hasError = actionError && actionError.id === m.id;
+    const borderColor = hasError ? 'oklch(0.65 0.2 25)' : (m.done ? 'oklch(0.65 0.16 155)' : 'oklch(0.32 0.03 35)');
+    const textColor = m.done ? 'oklch(0.88 0.1 155)' : 'oklch(0.95 0.02 70)';
+    const rowBg = m.done ? 'oklch(0.32 0.07 155 / .35)' : 'oklch(0.27 0.04 35)';
+    const actionBg = m.done ? 'oklch(0.4 0.1 155)' : (locked ? 'oklch(0.3 0.02 35)' : 'oklch(0.62 0.19 40)');
+    const actionColor = m.done ? '#fff' : (locked ? 'oklch(0.5 0.02 40)' : '#fff');
+    const row = document.createElement('div');
+    row.className = 'mission-row';
+    row.style.cssText = 'display:flex;flex-direction:column;gap:8px;background:' + rowBg + ';border-radius:8px;padding:11px 12px;font-size:13px;border:1px solid ' + borderColor + ';color:' + textColor + ';';
+    row.innerHTML =
+      '<span><span style="font-size:15px;">' + (m.done ? '✅' : (locked ? '🔒' : '▫️')) + '</span> ' + m.label + (locked ? ' — completa las misiones anteriores primero' : '') + '</span>' +
+      '<button type="button" style="width:100%;padding:9px 10px;border-radius:7px;border:none;cursor:pointer;font-size:13px;font-weight:700;background:' + actionBg + ';color:' + actionColor + ';">' + am.label + '</button>' +
+      (hasError ? '<span style="font-size:12px;color:oklch(0.68 0.2 25);font-weight:600;">⚠️ ' + actionError.msg + '</span>' : '');
+    row.querySelector('button').addEventListener('click', am.fn);
+    missionListEl.appendChild(row);
+  });
+}
+function renderScore() { scoreLabelEl.textContent = score; }
+function renderGallery() {
+  galleryRowEl.innerHTML = '';
+  gallery.forEach(shot => {
+    const div = document.createElement('div');
+    div.title = shot.label;
+    div.style.cssText = 'width:48px;height:30px;border-radius:5px;border:1px solid oklch(0.32 0.03 35);display:flex;align-items:center;justify-content:center;font-size:12px;background:linear-gradient(180deg,oklch(0.4 0.1 40),oklch(0.65 0.1 55));';
+    div.textContent = '📷';
+    galleryRowEl.appendChild(div);
+  });
+  galleryCaptionEl.textContent = gallery.length ? ('Última toma: ' + gallery[0].label) : 'Explora el terreno y acércate a una roca (tecla E o botones) para escanearla.';
+}
+
+function showMissionPhoto(def) {
+  missionPhotoTitle.textContent = def.title;
+  missionPhotoCaption.textContent = def.caption;
+  missionPhotoSlot.id = def.slotId;
+  missionPhotoSlot.setAttribute('default', def.default || '');
+  missionPhotoSlot._render && missionPhotoSlot._render();
+  missionPhotoModal.classList.remove('hidden');
+}
+closeMissionPhotoBtn.addEventListener('click', () => missionPhotoModal.classList.add('hidden'));
+closeIntroBtn.addEventListener('click', () => {
+  introModal.classList.add('hidden');
+  playVoice('welcome', 'Hola, soy ISA-1. Dame tus órdenes.');
+});
+restartBtn.addEventListener('click', () => window.location.reload());
+
+function showVictory() {
+  finalScoreEl.textContent = score;
+  victoryModal.classList.remove('hidden');
+  playVoice('victory', 'Misión completa. ISA-1 cumplió todos los objetivos con ' + score + ' puntos.');
+}
+
+// ---------- Rover 3D: proximidad ----------
+rover3dEl.addEventListener('state', (e) => {
+  nearRockId = e.detail.nearRockId;
+  if (nearRockId) {
+    nearBoxEl.classList.remove('hidden');
+    nearLabelEl.textContent = ROCK_LABEL[nearRockId];
+    nearMaterialEl.textContent = MATERIALS[nearRockId];
+  } else {
+    nearBoxEl.classList.add('hidden');
+  }
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.target && e.target.tagName === 'INPUT') return;
+  if (e.code === 'KeyE') tryAction();
+});
+
+document.querySelectorAll('[data-move]').forEach(btn => {
+  btn.addEventListener('click', () => move(btn.dataset.move));
+});
+
+textCommandForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const val = textCommandInput.value.trim();
+  if (val) handleCommand(val);
+  textCommandInput.value = '';
+});
+
+// ---------- Joystick táctil (móvil) ----------
+const joystickBaseEl = document.getElementById('joystickBase');
+const joystickKnobEl = document.getElementById('joystickKnob');
+const scanBtn = document.getElementById('scanBtn');
+
+function setupJoystick() {
+  const R = 40;
+  let active = false;
+  const setKnob = (x, y) => {
+    joystickKnobEl.style.left = (55 + x) + 'px';
+    joystickKnobEl.style.top = (55 + y) + 'px';
+  };
+  const reset = () => { setKnob(0, 0); if (rover3dEl.setVirtualMove) rover3dEl.setVirtualMove(0, 0); };
+  const move = (e) => {
+    if (!active) return;
+    const rect = joystickBaseEl.getBoundingClientRect();
+    let dx = e.clientX - (rect.left + rect.width / 2), dy = e.clientY - (rect.top + rect.height / 2);
+    const d = Math.hypot(dx, dy);
+    if (d > R) { dx = dx / d * R; dy = dy / d * R; }
+    setKnob(dx, dy);
+    if (rover3dEl.setVirtualMove) rover3dEl.setVirtualMove(dx / R, -dy / R);
+  };
+  joystickBaseEl.addEventListener('pointerdown', (e) => { active = true; joystickBaseEl.setPointerCapture(e.pointerId); move(e); });
+  joystickBaseEl.addEventListener('pointermove', move);
+  const end = () => { active = false; reset(); };
+  joystickBaseEl.addEventListener('pointerup', end);
+  joystickBaseEl.addEventListener('pointerleave', end);
+}
+setupJoystick();
+scanBtn.addEventListener('click', tryAction);
+
+// ---------- Init ----------
+renderMissions();
+renderScore();
+renderGallery();
+addLog('🚀 ISA-1 lista para recibir órdenes. Di "ayuda" para ver los comandos.', 'oklch(0.72 0.03 60)');
+</script>
+</body>
+</html>
